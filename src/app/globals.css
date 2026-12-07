@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+:root {
+  --brand-primary: #ea580c;
+  --brand-primary-hover: #c2410c;
+  --brand-accent: #f97316;
+  --brand-soft: #fff7ed;
+  --brand-border: #fed7aa;
+}
+
+@keyframes morahSlideIn {
+  from {
+    opacity: 0.35;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.morah-slide-enter {
+  animation: morahSlideIn 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .morah-slide-enter {
+    animation: none;
+  }
+}

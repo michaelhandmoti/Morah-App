@@ -1,0 +1,208 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generate/prism"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  BUYER
+  VENDOR
+  ADMIN
+}
+
+enum ListingType {
+  PRODUCT
+  SERVICE
+}
+
+enum FulfillmentType {
+  DELIVERY
+  PICKUP
+  SERVICE_BOOKING
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  PROCESSING
+  SHIPPED_OR_IN_PROGRESS
+  DELIVERED
+  COMPLETED
+  CANCELLED
+  DISPUTED
+}
+
+enum EscrowStatus {
+  HELD
+  RELEASED
+  REFUNDED
+  DISPUTED
+}
+
+enum LedgerEntryType {
+  ESCROW_CREDIT
+  ESCROW_RELEASE
+  PAYOUT_WITHDRAWAL
+  PLATFORM_FEE
+  REFUND_DEBIT
+}
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  fullName      String
+  phone         String?
+  role          UserRole @default(BUYER)
+  vendorProfile Vendor?
+  orders        Order[]
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model Vendor {
+  id                   String         @id @default(cuid())
+  userId               String         @unique
+  user                 User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storeName            String
+  slug                 String         @unique
+  tagline              String?
+  bio                  String?
+  city                 String?
+  state                String?
+  logoUrl              String?
+  isVerified           Boolean        @default(false)
+  commissionRateBps    Int            @default(750) // 7.5% = 750 basis points
+  bankName             String?
+  bankCode             String?
+  accountNumber        String?
+  accountName          String?
+  paystackRecipient    String?
+  availableBalanceKobo BigInt         @default(0)
+  pendingEscrowKobo    BigInt         @default(0)
+  listings             Listing[]
+  subOrders            SubOrder[]
+  ledgerEntries        WalletLedger[]
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+
+  @@index([slug])
+}
+
+model Listing {
+  id              String      @id @default(cuid())
+  vendorId        String
+  vendor          Vendor      @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  type            ListingType @default(PRODUCT)
+  title           String
+  slug            String
+  description     String
+  category        String
+  priceKobo       BigInt // Store money in smallest unit (kobo for NGN) to avoid float bugs
+  currency        String      @default("NGN")
+  stock           Int? // Null for SERVICE listings
+  durationMinutes Int? // Useful for SERVICE listings
+  locationLabel   String?
+  images          String[]
+  isActive        Boolean     @default(true)
+  orderItems      OrderItem[]
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@unique([vendorId, slug])
+  @@index([category, isActive])
+  @@index([vendorId])
+}
+
+model Order {
+  id              String     @id @default(cuid())
+  orderNumber     String     @unique
+  buyerId         String
+  buyer           User       @relation(fields: [buyerId], references: [id])
+  customerName    String?
+  customerEmail   String
+  customerPhone   String?
+  deliveryAddress String?
+  deliveryCity    String?
+  deliveryState   String?
+  totalAmountKobo BigInt
+  currency        String     @default("NGN")
+  paystackRef     String     @unique
+  paystackAccess  String?
+  isPaid          Boolean    @default(false)
+  paidAt          DateTime?
+  subOrders       SubOrder[]
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  @@index([buyerId])
+  @@index([paystackRef])
+}
+
+model SubOrder {
+  id               String         @id @default(cuid())
+  orderId          String
+  order            Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendorId         String
+  vendor           Vendor         @relation(fields: [vendorId], references: [id])
+  subtotalKobo     BigInt
+  deliveryFeeKobo  BigInt         @default(0)
+  platformFeeKobo  BigInt
+  vendorPayoutKobo BigInt
+  status           OrderStatus    @default(PENDING_PAYMENT)
+  escrowStatus     EscrowStatus   @default(HELD)
+  bookingSlot      DateTime? // Used when listing type is SERVICE
+  bookingNotes     String?
+  deliveredAt      DateTime?
+  confirmedAt      DateTime?
+  releasedAt       DateTime?
+  items            OrderItem[]
+  disputes         Dispute[]
+  ledgerEntries    WalletLedger[]
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([vendorId])
+  @@index([orderId])
+}
+
+model OrderItem {
+  id            String          @id @default(cuid())
+  subOrderId    String
+  subOrder      SubOrder        @relation(fields: [subOrderId], references: [id], onDelete: Cascade)
+  listingId     String
+  listing       Listing         @relation(fields: [listingId], references: [id])
+  titleSnapshot String
+  unitPriceKobo BigInt
+  quantity      Int             @default(1)
+  fulfillment   FulfillmentType @default(DELIVERY)
+}
+
+model WalletLedger {
+  id          String          @id @default(cuid())
+  vendorId    String
+  vendor      Vendor          @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  subOrderId  String?
+  subOrder    SubOrder?       @relation(fields: [subOrderId], references: [id])
+  type        LedgerEntryType
+  amountKobo  BigInt
+  description String
+  reference   String?
+  createdAt   DateTime        @default(now())
+
+  @@index([vendorId, createdAt])
+}
+
+model Dispute {
+  id         String    @id @default(cuid())
+  subOrderId String
+  subOrder   SubOrder  @relation(fields: [subOrderId], references: [id], onDelete: Cascade)
+  reason     String
+  details    String
+  isResolved Boolean   @default(false)
+  resolution String?
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+}
