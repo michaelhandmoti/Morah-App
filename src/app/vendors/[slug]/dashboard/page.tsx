@@ -7,6 +7,12 @@ import { formatNairaFromKobo } from "@/lib/morah-cart";
 import { EscrowStatus, OrderStatus } from "@/generate/prism";
 import VendorDeliverButton from "@/components/VendorDeliverButton";
 import { VendorPayoutCard } from "@/components/VendorPayoutCard";
+import { VendorAddListingForm } from "@/components/vendor-add-listing-form";
+import {
+  ManagedListingItem,
+  VendorListingManager,
+} from "@/components/VendorListingManager";
+import { DetailPageLoadingSkeleton } from "@/components/LoadingSkeletons";
 
 function formatDateTime(value: Date | string) {
   return new Intl.DateTimeFormat("en-NG", {
@@ -51,6 +57,9 @@ async function VendorDashboardContent({
   const vendor = await prisma.vendor.findUnique({
     where: { slug },
     include: {
+      listings: {
+        orderBy: { createdAt: "desc" },
+      },
       ledgerEntries: {
         orderBy: { createdAt: "desc" },
         take: 25,
@@ -83,6 +92,20 @@ async function VendorDashboardContent({
     notFound();
   }
 
+  const managedListings: ManagedListingItem[] = vendor.listings.map((item) => ({
+    id: item.id,
+    title: item.title,
+    slug: item.slug,
+    description: item.description,
+    category: item.category,
+    type: String(item.type),
+    priceKobo: item.priceKobo.toString(),
+    stock: item.stock,
+    durationMinutes: item.durationMinutes,
+    locationLabel: item.locationLabel,
+    isActive: item.isActive,
+  }));
+
   return (
     <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 space-y-8">
       <div className="flex justify-end">
@@ -96,9 +119,20 @@ async function VendorDashboardContent({
 
       <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-2xs flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
-          <span className="text-xs font-bold uppercase tracking-wider text-orange-600">
-            Vendor Escrow &amp; Payout Portal
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-orange-600">
+              Vendor Escrow &amp; Payout Portal
+            </span>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                vendor.isVerified
+                  ? "bg-emerald-100 text-emerald-900"
+                  : "bg-amber-100 text-amber-900"
+              }`}
+            >
+              {vendor.isVerified ? "Verified Vendor" : "Pending Verification"}
+            </span>
+          </div>
           <h1 className="mt-1 text-2xl font-black tracking-tight text-slate-900">
             {vendor.storeName}
           </h1>
@@ -121,6 +155,21 @@ async function VendorDashboardContent({
         actorUserId={vendor.userId}
         initialAvailableBalanceKobo={vendor.availableBalanceKobo.toString()}
         initialPendingEscrowKobo={vendor.pendingEscrowKobo.toString()}
+        initialBankName={vendor.bankName}
+        initialAccountNumber={vendor.accountNumber}
+        initialAccountName={vendor.accountName}
+      />
+
+      <VendorAddListingForm
+        vendorId={vendor.id}
+        vendorUserId={vendor.userId}
+        defaultCity={vendor.city}
+      />
+
+      <VendorListingManager
+        vendorId={vendor.id}
+        actorUserId={vendor.userId}
+        listings={managedListings}
       />
 
       <section className="rounded-2xl border border-stone-200 bg-white p-6 shadow-2xs space-y-4">
@@ -310,15 +359,7 @@ export default function VendorDashboardPage({
 }) {
   return (
     <DashboardShell>
-      <Suspense
-        fallback={
-          <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-            <div className="rounded-2xl border border-stone-200 bg-white p-6 text-sm text-slate-500">
-              Loading vendor dashboard...
-            </div>
-          </main>
-        }
-      >
+      <Suspense fallback={<DetailPageLoadingSkeleton />}>
         <VendorDashboardContent params={params} />
       </Suspense>
     </DashboardShell>

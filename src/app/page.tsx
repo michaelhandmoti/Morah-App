@@ -1,6 +1,11 @@
 import { connection } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
+  buildListingOrderBy,
+  buildListingWhereInput,
+} from "@/lib/marketplace-filters";
+import { getSessionUser } from "@/lib/session";
+import {
   MarketplaceClient,
   type SerializedListing,
   type SerializedVendor,
@@ -8,10 +13,44 @@ import {
 
 export const instant = false;
 
-export default async function HomePage() {
-  await connection();
+interface HomePageProps {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}
 
-  const [vendorsRaw, listingsRaw, defaultBuyer] = await Promise.all([
+function getParam(
+  params: Record<string, string | string[] | undefined>,
+  key: string,
+): string | undefined {
+  const val = params[key];
+  if (Array.isArray(val)) return val[0];
+  return val;
+}
+
+export default async function HomePage({ searchParams }: HomePageProps) {
+  await connection();
+  const resolvedParams = await searchParams;
+
+  const filterParams = {
+    q: getParam(resolvedParams, "q"),
+    type: getParam(resolvedParams, "type"),
+    category: getParam(resolvedParams, "category"),
+    city: getParam(resolvedParams, "city"),
+    minNaira: getParam(resolvedParams, "minNaira"),
+    maxNaira: getParam(resolvedParams, "maxNaira"),
+    sort: getParam(resolvedParams, "sort"),
+  };
+
+  const where = buildListingWhereInput(filterParams);
+  const orderBy = buildListingOrderBy(filterParams.sort);
+
+  const [
+    sessionUser,
+    vendorsRaw,
+    listingsRaw,
+    allActiveListingsMeta,
+    defaultBuyer,
+  ] = await Promise.all([
+    getSessionUser(),
     prisma.vendor.findMany({
       orderBy: [{ isVerified: "desc" }, { createdAt: "asc" }],
       select: {
@@ -22,11 +61,14 @@ export default async function HomePage() {
         city: true,
         state: true,
         isVerified: true,
+        user: {
+          select: { phone: true },
+        },
       },
     }),
     prisma.listing.findMany({
-      where: { isActive: true },
-      orderBy: [{ createdAt: "desc" }],
+      where,
+      orderBy: [orderBy, { createdAt: "desc" }],
       include: {
         vendor: {
           select: {
@@ -37,7 +79,20 @@ export default async function HomePage() {
             city: true,
             state: true,
             isVerified: true,
+            user: {
+              select: { phone: true },
+            },
           },
+        },
+      },
+    }),
+    prisma.listing.findMany({
+      where: { isActive: true },
+      select: {
+        category: true,
+        locationLabel: true,
+        vendor: {
+          select: { city: true },
         },
       },
     }),
@@ -50,6 +105,22 @@ export default async function HomePage() {
     }),
   ]);
 
+  const categories = Array.from(
+    new Set(
+      allActiveListingsMeta
+        .map((l) => l.category?.trim())
+        .filter((c): c is string => Boolean(c)),
+    ),
+  ).sort((a, b) => a.localeCompare(b));
+
+  const cities = Array.from(
+    new Set(
+      allActiveListingsMeta
+        .flatMap((l) => [l.locationLabel?.trim(), l.vendor?.city?.trim()])
+        .filter((c): c is string => Boolean(c)),
+    ),
+  ).sort((a, b) => a.localeCompare(b));
+
   const vendors: SerializedVendor[] = vendorsRaw.map((v) => ({
     id: v.id,
     storeName: v.storeName,
@@ -58,10 +129,12 @@ export default async function HomePage() {
     city: v.city ?? null,
     state: v.state ?? null,
     isVerified: Boolean(v.isVerified),
+    phone: v.user?.phone ?? null,
   }));
 
   const listings: SerializedListing[] = listingsRaw.map((item) => ({
     id: item.id,
+    slug: item.slug,
     title: item.title,
     description: item.description ?? null,
     type: String(item.type),
@@ -81,6 +154,7 @@ export default async function HomePage() {
       city: item.vendor.city ?? null,
       state: item.vendor.state ?? null,
       isVerified: Boolean(item.vendor.isVerified),
+      phone: item.vendor.user?.phone ?? null,
     },
   }));
 
@@ -88,8 +162,11 @@ export default async function HomePage() {
     <MarketplaceClient
       initialVendors={vendors}
       initialListings={listings}
-      defaultBuyerId={defaultBuyer?.id ?? ""}
-      defaultBuyerEmail={defaultBuyer?.email ?? ""}
+      categories={categories}
+      cities={cities}
+      currentUser={sessionUser}
+      defaultBuyerId={sessionUser?.id ?? defaultBuyer?.id ?? ""}
+      defaultBuyerEmail={sessionUser?.email ?? defaultBuyer?.email ?? ""}
     />
   );
 }

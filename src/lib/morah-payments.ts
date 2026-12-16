@@ -281,3 +281,121 @@ export async function markOrderPaidFromPaystack(params: {
 
   return { status: "paid" as const, order: updatedOrder };
 }
+
+export interface PaystackBankItem {
+  name: string;
+  code: string;
+  active: boolean;
+  country: string;
+  currency: string;
+}
+
+export async function listNigerianBanks(): Promise<PaystackBankItem[]> {
+  const secretKey = process.env.PAYSTACK_SECRET_KEY;
+  if (!secretKey) {
+    throw new Error("PAYSTACK_SECRET_KEY is not configured");
+  }
+
+  const response = await fetch(
+    "https://api.paystack.co/bank?country=nigeria&perPage=100",
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+      },
+      cache: "no-store",
+    },
+  );
+
+  const json = (await response.json()) as {
+    status: boolean;
+    message?: string;
+    data?: PaystackBankItem[];
+  };
+
+  if (!response.ok || !json.status || !Array.isArray(json.data)) {
+    throw new Error(json.message || "Failed to fetch Nigerian banks");
+  }
+
+  return json.data.filter((bank) => bank.active);
+}
+
+export async function resolveBankAccount(params: {
+  accountNumber: string;
+  bankCode: string;
+}): Promise<{ accountName: string; accountNumber: string }> {
+  const secretKey = process.env.PAYSTACK_SECRET_KEY;
+  if (!secretKey) {
+    throw new Error("PAYSTACK_SECRET_KEY is not configured");
+  }
+
+  const url = new URL("https://api.paystack.co/bank/resolve");
+  url.searchParams.set("account_number", params.accountNumber);
+  url.searchParams.set("bank_code", params.bankCode);
+
+  const response = await fetch(url.toString(), {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${secretKey}`,
+    },
+    cache: "no-store",
+  });
+
+  const json = (await response.json()) as {
+    status: boolean;
+    message?: string;
+    data?: {
+      account_name: string;
+      account_number: string;
+    };
+  };
+
+  if (!response.ok || !json.status || !json.data?.account_name) {
+    throw new Error(json.message || "Could not verify bank account details");
+  }
+
+  return {
+    accountName: json.data.account_name,
+    accountNumber: json.data.account_number,
+  };
+}
+
+export async function createPaystackTransferRecipient(params: {
+  name: string;
+  accountNumber: string;
+  bankCode: string;
+}): Promise<string> {
+  const secretKey = process.env.PAYSTACK_SECRET_KEY;
+  if (!secretKey) {
+    throw new Error("PAYSTACK_SECRET_KEY is not configured");
+  }
+
+  const response = await fetch("https://api.paystack.co/transferrecipient", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${secretKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      type: "nuban",
+      name: params.name,
+      account_number: params.accountNumber,
+      bank_code: params.bankCode,
+      currency: "NGN",
+    }),
+  });
+
+  const json = (await response.json()) as {
+    status: boolean;
+    message?: string;
+    data?: {
+      recipient_code: string;
+    };
+  };
+
+  if (!response.ok || !json.status || !json.data?.recipient_code) {
+    throw new Error(json.message || "Failed to create Paystack recipient");
+  }
+
+  return json.data.recipient_code;
+}

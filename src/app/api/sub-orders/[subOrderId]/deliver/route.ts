@@ -1,10 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { resolveActorUserId } from "@/lib/morah-auth";
 import { EscrowStatus, OrderStatus } from "@/generate/prism";
-import {
-  assertVendorOwnershipForSubOrder,
-  resolveActorUserId,
-} from "@/lib/morah-auth";
 
 const DELIVERABLE_STATUSES = new Set<OrderStatus>([
   OrderStatus.PAID,
@@ -30,59 +27,76 @@ export async function POST(
 
     if (!actorUserId) {
       return NextResponse.json(
-        { error: "Authenticated user or vendorId is required" },
+        { error: "Authenticated vendor or vendorId is required" },
         { status: 401 },
       );
     }
 
-    const updated = await prisma.$transaction(
-      async (tx) => {
-        const subOrder = await assertVendorOwnershipForSubOrder(
-          actorUserId,
-          subOrderId,
-        );
-
-        if (body.vendorId && body.vendorId !== subOrder.vendorId) {
-          throw new Error("Unauthorized vendorId mismatch for this sub-order");
-        }
-
-        if (!subOrder.order.isPaid) {
-          throw new Error("Order has not been paid");
-        }
-
-        if (subOrder.disputes.length > 0) {
-          throw new Error("Cannot mark delivered while a dispute is open");
-        }
-
-        if (subOrder.escrowStatus !== EscrowStatus.HELD) {
-          throw new Error(
-            `Cannot mark delivered when escrow status is ${subOrder.escrowStatus}`,
-          );
-        }
-
-        if (subOrder.status === OrderStatus.DELIVERED) {
-          return subOrder;
-        }
-
-        if (!DELIVERABLE_STATUSES.has(subOrder.status)) {
-          throw new Error(
-            `Cannot mark delivered from order status ${subOrder.status}`,
-          );
-        }
-
-        return tx.subOrder.update({
-          where: { id: subOrder.id },
-          data: {
-            status: OrderStatus.DELIVERED,
-            deliveredAt: subOrder.deliveredAt ?? new Date(),
+    const updated = await prisma.$transaction(async (tx) => {
+      const subOrder = await tx.subOrder.findUnique({
+        where: { id: subOrderId },
+        include: {
+          vendor: {
+            select: {
+              id: true,
+              userId: true,
+            },
           },
-        });
-      },
-      {
-        maxWait: 10000,
-        timeout: 20000,
-      },
-    );
+          order: {
+            select: { isPaid: true },
+          },
+          disputes: {
+            where: { isResolved: false },
+            select: { id: true },
+          },
+        },
+      });
+
+      if (!subOrder) {
+        throw new Error("SubOrder not found");
+      }
+
+      const ownsVendor =
+        subOrder.vendor.userId === actorUserId ||
+        subOrder.vendorId === actorUserId ||
+        (body.vendorId ? subOrder.vendorId === body.vendorId : false);
+
+      if (!ownsVendor) {
+        throw new Error("Unauthorized to mark this sub-order as delivered");
+      }
+
+      if (!subOrder.order.isPaid) {
+        throw new Error("Order has not been paid");
+      }
+
+      if (subOrder.disputes.length > 0) {
+        throw new Error("Cannot mark delivered while a dispute is open");
+      }
+
+      if (subOrder.escrowStatus !== EscrowStatus.HELD) {
+        throw new Error(
+          `Cannot mark delivered when escrow status is ${subOrder.escrowStatus}`,
+        );
+      }
+
+      if (subOrder.status === OrderStatus.DELIVERED) {
+        return subOrder;
+      }
+
+      if (!DELIVERABLE_STATUSES.has(subOrder.status)) {
+        throw new Error(
+          `Cannot mark delivered from order status ${subOrder.status}`,
+        );
+      }
+
+      return tx.subOrder.update({
+        where: { id: subOrder.id },
+        data: {
+          status: OrderStatus.DELIVERED,
+          deliveredAt: subOrder.deliveredAt ?? new Date(),
+        },
+      });
+    });
 
     return NextResponse.json(
       {
@@ -90,9 +104,6 @@ export async function POST(
         status: updated.status,
         escrowStatus: updated.escrowStatus,
         deliveredAt: updated.deliveredAt,
-        confirmedAt: updated.confirmedAt,
-        releasedAt: updated.releasedAt,
-        updatedAt: updated.updatedAt,
       },
       { status: 200 },
     );

@@ -5,6 +5,16 @@ export const metadata: Metadata = {
   title: "Morah — Multi-Vendor Marketplace & Service Bookings",
   description:
     "Shop verified products and book local services across Nigeria with Paystack escrow protection.",
+  icons: {
+    icon: "/images/morah-logo.jpg",
+    apple: "/images/morah-logo.jpg",
+  },
+  openGraph: {
+    title: "Morah — Multi-Vendor Marketplace & Service Bookings",
+    description:
+      "Shop verified products and book local services across Nigeria with Paystack escrow protection.",
+    images: ["/images/morah-logo.jpg"],
+  },
 };
 
 export default function RootLayout({

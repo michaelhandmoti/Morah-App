@@ -1,8 +1,31 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
+import { MorahLogo } from "@/components/MorahLogo";
 import { useRouter } from "next/navigation";
+import { MarketplaceFilterBar } from "@/components/MarketplaceFilterBar";
+import { HorizontalCarousel } from "@/components/HorizontalCarousel";
+import { MarketplaceFooter } from "@/components/MarketplaceFooter";
+import { buildSupportWhatsAppUrl } from "@/lib/whatsapp";
+import { NIGERIA_STATES } from "@/lib/nigeria-states";
+import { type CartItem } from "@/lib/morah-cart";
+
+const CART_STORAGE_KEY = "morah_cart_items_v1";
+
+export interface SerializedSessionUser {
+  id: string;
+  fullName: string;
+  email: string;
+  phone?: string | null;
+  vendorSlug?: string | null;
+}
 
 export interface SerializedVendor {
   id: string;
@@ -12,10 +35,12 @@ export interface SerializedVendor {
   city: string | null;
   state: string | null;
   isVerified: boolean;
+  phone?: string | null;
 }
 
 export interface SerializedListing {
   id: string;
+  slug: string;
   title: string;
   description: string | null;
   type: string;
@@ -36,11 +61,15 @@ interface CartEntry {
   listing: SerializedListing;
   quantity: number;
   bookingSlot?: SlotOption;
+  bookingNotes?: string;
 }
 
 interface MarketplaceClientProps {
   initialVendors: SerializedVendor[];
   initialListings: SerializedListing[];
+  categories?: string[];
+  cities?: string[];
+  currentUser?: SerializedSessionUser | null;
   defaultBuyerId?: string;
   defaultBuyerEmail?: string;
 }
@@ -100,24 +129,22 @@ function formatNaira(
 }
 
 function buildUpcomingSlots(): SlotOption[] {
-  const base = Date.now();
-  const dayMs = 24 * 60 * 60 * 1000;
   return [
     {
       label: "Tomorrow · 10:00 AM",
-      iso: new Date(base + dayMs).toISOString(),
+      iso: "Tomorrow · 10:00 AM",
     },
     {
       label: "Tomorrow · 2:00 PM",
-      iso: new Date(base + dayMs + 4 * 3600 * 1000).toISOString(),
+      iso: "Tomorrow · 2:00 PM",
     },
     {
       label: "In 2 Days · 11:30 AM",
-      iso: new Date(base + 2 * dayMs).toISOString(),
+      iso: "In 2 Days · 11:30 AM",
     },
     {
-      label: "In 3 Days · 9:00 AM",
-      iso: new Date(base + 3 * dayMs).toISOString(),
+      label: "Weekend · 11:00 AM",
+      iso: "Weekend · 11:00 AM",
     },
   ];
 }
@@ -230,9 +257,88 @@ function getTotalInCartForListing(
   return total;
 }
 
+function mapStorageItemsToCartMap(
+  items: CartItem[],
+  listingsById: Map<string, SerializedListing>,
+): Record<string, CartEntry> {
+  const next: Record<string, CartEntry> = {};
+  for (const raw of items) {
+    if (
+      !raw?.listingId ||
+      typeof raw.quantity !== "number" ||
+      raw.quantity <= 0
+    ) {
+      continue;
+    }
+    const found = listingsById.get(raw.listingId);
+    const listing: SerializedListing = found ?? {
+      id: raw.listingId,
+      slug: raw.listingId,
+      title: raw.title,
+      description: null,
+      type: raw.kind,
+      category: "General",
+      priceKobo: raw.unitPriceKobo,
+      stock: null,
+      imageUrl: null,
+      vendorId: raw.vendorId,
+      vendor: {
+        id: raw.vendorId,
+        storeName: raw.vendorName,
+        slug: raw.vendorSlug,
+        tagline: null,
+        city: null,
+        state: null,
+        isVerified: false,
+      },
+    };
+
+    const isService = String(listing.type).toUpperCase() === "SERVICE";
+    const slotValue = raw.bookingSlot?.trim();
+    const bookingSlot: SlotOption | undefined =
+      isService && slotValue ? { label: slotValue, iso: slotValue } : undefined;
+    const cartKey =
+      listing.id + "::" + (bookingSlot ? bookingSlot.iso : "item");
+
+    next[cartKey] = {
+      listing,
+      quantity: raw.quantity,
+      ...(bookingSlot ? { bookingSlot } : {}),
+      ...(raw.bookingNotes ? { bookingNotes: raw.bookingNotes } : {}),
+    };
+  }
+  return next;
+}
+
+function mapCartMapToStorageItems(
+  cartMap: Record<string, CartEntry>,
+): CartItem[] {
+  return Object.values(cartMap).map((entry) => {
+    const kind =
+      String(entry.listing.type).toUpperCase() === "SERVICE"
+        ? "SERVICE"
+        : "PRODUCT";
+    return {
+      listingId: entry.listing.id,
+      vendorId: entry.listing.vendor?.id || entry.listing.vendorId,
+      vendorSlug: entry.listing.vendor?.slug || "",
+      vendorName: entry.listing.vendor?.storeName || "Morah Store",
+      title: entry.listing.title,
+      kind,
+      unitPriceKobo: entry.listing.priceKobo,
+      quantity: entry.quantity,
+      ...(entry.bookingSlot ? { bookingSlot: entry.bookingSlot.label } : {}),
+      ...(entry.bookingNotes ? { bookingNotes: entry.bookingNotes } : {}),
+    };
+  });
+}
+
 export function MarketplaceClient({
   initialVendors,
   initialListings,
+  categories: serverCategories = [],
+  cities: serverCities = [],
+  currentUser = null,
   defaultBuyerId = "",
   defaultBuyerEmail = "",
 }: MarketplaceClientProps) {
@@ -240,6 +346,14 @@ export function MarketplaceClient({
   const vendors = Array.isArray(initialVendors) ? initialVendors : [];
   const listings = Array.isArray(initialListings) ? initialListings : [];
   const timeSlots = useMemo(() => buildUpcomingSlots(), []);
+
+  const listingsById = useMemo(() => {
+    const map = new Map<string, SerializedListing>();
+    for (const item of listings) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [listings]);
 
   const [slideIndex, setSlideIndex] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -255,11 +369,15 @@ export function MarketplaceClient({
   const [cart, setCart] = useState<Record<string, CartEntry>>({});
   const [cartOpen, setCartOpen] = useState(false);
   const [addedId, setAddedId] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [timerSec, setTimerSec] = useState(4 * 3600 + 27 * 60 + 45);
+  const isSyncingFromStorage = useRef(false);
 
-  const [customerName, setCustomerName] = useState("");
-  const [customerEmail, setCustomerEmail] = useState(defaultBuyerEmail);
-  const [customerPhone, setCustomerPhone] = useState("");
+  const [customerName, setCustomerName] = useState(currentUser?.fullName ?? "");
+  const [customerEmail, setCustomerEmail] = useState(
+    currentUser?.email ?? defaultBuyerEmail,
+  );
+  const [customerPhone, setCustomerPhone] = useState(currentUser?.phone ?? "");
   const [deliveryAddress, setDeliveryAddress] = useState(
     "14 Admiralty Way, Lekki Phase 1",
   );
@@ -267,6 +385,62 @@ export function MarketplaceClient({
   const [deliveryState, setDeliveryState] = useState("Lagos");
   const [isCheckingOut, setIsCheckingOut] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+
+  const syncCartFromLocalStorage = useCallback(() => {
+    try {
+      const raw = window.localStorage.getItem(CART_STORAGE_KEY);
+      const parsed = raw ? (JSON.parse(raw) as CartItem[]) : [];
+      isSyncingFromStorage.current = true;
+      setCart(
+        mapStorageItemsToCartMap(
+          Array.isArray(parsed) ? parsed : [],
+          listingsById,
+        ),
+      );
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [listingsById]);
+
+  useEffect(() => {
+    syncCartFromLocalStorage();
+    window.addEventListener("morah-cart-updated", syncCartFromLocalStorage);
+    window.addEventListener("storage", syncCartFromLocalStorage);
+    return () => {
+      window.removeEventListener(
+        "morah-cart-updated",
+        syncCartFromLocalStorage,
+      );
+      window.removeEventListener("storage", syncCartFromLocalStorage);
+    };
+  }, [syncCartFromLocalStorage]);
+
+  const persistCart = useCallback((nextCart: Record<string, CartEntry>) => {
+    try {
+      const serialized = mapCartMapToStorageItems(nextCart);
+      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(serialized));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const firstName = currentUser?.fullName
+    ? currentUser.fullName.trim().split(/\s+/)[0]
+    : null;
+
+  const handleSignOut = async () => {
+    if (isSigningOut) return;
+    setIsSigningOut(true);
+    try {
+      await fetch("/api/auth/customer", { method: "DELETE" });
+      setMobileMenuOpen(false);
+      router.refresh();
+    } finally {
+      setIsSigningOut(false);
+    }
+  };
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -282,6 +456,12 @@ export function MarketplaceClient({
     return () => window.clearInterval(id);
   }, []);
 
+  useEffect(() => {
+    if (!toastMessage) return;
+    const id = window.setTimeout(() => setToastMessage(null), 3200);
+    return () => window.clearTimeout(id);
+  }, [toastMessage]);
+
   const countdownLabel = useMemo(() => {
     const h = Math.floor(timerSec / 3600);
     const m = Math.floor((timerSec % 3600) / 60);
@@ -296,6 +476,20 @@ export function MarketplaceClient({
     }
     return Array.from(set);
   }, [listings]);
+
+  const filterBarCategories = useMemo(() => {
+    if (serverCategories.length > 0) return serverCategories;
+    return categories.filter((c) => c !== "All");
+  }, [serverCategories, categories]);
+
+  const filterBarCities = useMemo(() => {
+    if (serverCities.length > 0) return serverCities;
+    const set = new Set<string>();
+    for (const v of vendors) {
+      if (v.city) set.add(v.city);
+    }
+    return Array.from(set);
+  }, [serverCities, vendors]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -342,7 +536,7 @@ export function MarketplaceClient({
       }
 
       const existing = prev[cartKey];
-      return {
+      const nextCart = {
         ...prev,
         [cartKey]: {
           listing: item,
@@ -350,6 +544,8 @@ export function MarketplaceClient({
           bookingSlot: slotObj,
         },
       };
+      persistCart(nextCart);
+      return nextCart;
     });
 
     if (hitLimit) {
@@ -361,6 +557,7 @@ export function MarketplaceClient({
 
     setCheckoutError(null);
     setAddedId(item.id);
+    setToastMessage(`Added "${item.title}" to cart`);
     window.setTimeout(() => {
       setAddedId((curr) => (curr === item.id ? null : curr));
     }, 900);
@@ -374,6 +571,7 @@ export function MarketplaceClient({
       if (nextQty <= 0) {
         const next = { ...prev };
         delete next[cartKey];
+        persistCart(next);
         return next;
       }
 
@@ -391,10 +589,12 @@ export function MarketplaceClient({
         }
       }
 
-      return {
+      const next = {
         ...prev,
         [cartKey]: { ...current, quantity: nextQty },
       };
+      persistCart(next);
+      return next;
     });
   };
 
@@ -453,6 +653,10 @@ export function MarketplaceClient({
     return Array.from(map.values());
   }, [cartList]);
 
+  const supportWhatsappUrl = buildSupportWhatsAppUrl({
+    context: "Multi-Store Cart Checkout",
+  });
+
   const handleCheckoutSubmit = async () => {
     if (totalCount === 0 || isCheckingOut) return;
     setCheckoutError(null);
@@ -472,7 +676,8 @@ export function MarketplaceClient({
       return;
     }
 
-    if (!defaultBuyerId) {
+    const effectiveBuyerId = currentUser?.id || defaultBuyerId;
+    if (!effectiveBuyerId) {
       setCheckoutError(
         "No buyer account found in database. Seed a User first.",
       );
@@ -489,6 +694,7 @@ export function MarketplaceClient({
           quantity: entry.quantity,
           fulfillment: isService ? "SERVICE_BOOKING" : "DELIVERY",
           bookingSlot: entry.bookingSlot?.iso,
+          ...(entry.bookingNotes ? { bookingNotes: entry.bookingNotes } : {}),
         };
       });
 
@@ -496,7 +702,7 @@ export function MarketplaceClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          buyerId: defaultBuyerId,
+          buyerId: effectiveBuyerId,
           customerName: customerName.trim(),
           customerEmail: customerEmail.trim(),
           customerPhone: customerPhone.trim(),
@@ -515,6 +721,7 @@ export function MarketplaceClient({
       }
 
       setCart({});
+      persistCart({});
       setCartOpen(false);
 
       if (data.authorizationUrl && typeof data.authorizationUrl === "string") {
@@ -538,17 +745,11 @@ export function MarketplaceClient({
       <header className="sticky top-0 z-30 border-b border-stone-200/90 bg-[#FAF9F6]/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
           <div className="flex items-center gap-6">
-            <Link href="/" className="group inline-flex items-center gap-2.5">
-              <span className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-orange-600 text-base font-black text-white shadow-xs transition-transform duration-300 group-hover:scale-105">
-                <span>M</span>
-                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-amber-300 ring-2 ring-[#FAF9F6]" />
-              </span>
-              <span className="text-xl font-black tracking-tight text-slate-900">
-                morah<span className="text-orange-600">.ng</span>
-              </span>
+            <Link href="/" className="group inline-flex items-center shrink-0">
+              <MorahLogo size={72} priority />
             </Link>
 
-            <nav className="hidden md:flex items-center gap-5 text-sm font-semibold text-slate-600">
+            <nav className="hidden lg:flex items-center gap-5 text-sm font-semibold text-slate-600">
               <a href="#catalog" className="hover:text-orange-600 transition">
                 Explore
               </a>
@@ -558,16 +759,13 @@ export function MarketplaceClient({
               <a href="#stores" className="hover:text-orange-600 transition">
                 Stores
               </a>
-              <Link
-                href="/vendors/kemi-studio-care/dashboard"
-                className="hover:text-orange-600 transition"
-              >
-                Vendor Portal
+              <Link href="/orders" className="hover:text-orange-600 transition">
+                Track Orders
               </Link>
             </nav>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 sm:gap-2.5">
             {searchOpen ? (
               <div className="flex items-center gap-2 rounded-full border border-orange-300 bg-white px-3.5 py-1.5 shadow-2xs focus-within:ring-2 focus-within:ring-orange-500/20">
                 <SearchMagnifierIcon className="h-4 w-4 shrink-0 text-orange-600" />
@@ -576,7 +774,7 @@ export function MarketplaceClient({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search items, slots, stores..."
-                  className="w-36 sm:w-52 bg-transparent text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                  className="w-32 sm:w-48 bg-transparent text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none"
                   autoFocus
                 />
                 <button
@@ -595,17 +793,75 @@ export function MarketplaceClient({
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-stone-200 bg-white text-slate-700 hover:border-orange-300 hover:text-orange-600 transition"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-stone-200 bg-white text-slate-700 hover:border-orange-300 hover:text-orange-600 transition"
                 aria-label="Search marketplace"
               >
                 <SearchMagnifierIcon className="h-4 w-4" />
               </button>
             )}
 
+            {currentUser ? (
+              <div className="hidden md:flex items-center gap-2">
+                <span className="px-2 text-xs font-bold text-slate-700">
+                  Hi, {firstName}
+                </span>
+                <Link
+                  href="/orders"
+                  className="rounded-full border border-stone-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:border-orange-300 hover:text-orange-600 transition"
+                >
+                  My Orders
+                </Link>
+                {currentUser.vendorSlug ? (
+                  <Link
+                    href={`/vendors/${currentUser.vendorSlug}/dashboard`}
+                    className="rounded-full border border-slate-900 bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 transition"
+                  >
+                    Vendor Dashboard
+                  </Link>
+                ) : (
+                  <Link
+                    href="/vendors/register"
+                    className="rounded-full border border-orange-200 bg-orange-50 px-3.5 py-2 text-xs font-bold text-orange-700 hover:bg-orange-100 transition"
+                  >
+                    Become a Vendor
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  disabled={isSigningOut}
+                  onClick={handleSignOut}
+                  className="rounded-full border border-stone-200 bg-white px-3 py-2 text-xs font-bold text-slate-500 hover:border-red-200 hover:text-red-600 transition disabled:opacity-50"
+                >
+                  {isSigningOut ? "..." : "Sign Out"}
+                </button>
+              </div>
+            ) : (
+              <div className="hidden md:flex items-center gap-2">
+                <Link
+                  href="/login"
+                  className="rounded-full border border-stone-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:border-orange-300 hover:text-orange-600 transition"
+                >
+                  Sign In
+                </Link>
+                <Link
+                  href="/register"
+                  className="rounded-full border border-orange-200 bg-orange-50 px-3.5 py-2 text-xs font-bold text-orange-700 hover:bg-orange-100 transition"
+                >
+                  Customer Sign Up
+                </Link>
+                <Link
+                  href="/vendors/register"
+                  className="rounded-full border border-slate-900 bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 transition"
+                >
+                  Become a Vendor
+                </Link>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => setCartOpen(true)}
-              className="inline-flex items-center gap-2 rounded-full bg-orange-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-orange-700 transition active:scale-95"
+              className="inline-flex items-center gap-2 rounded-full bg-orange-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-orange-700 transition active:scale-95"
             >
               <span>Cart</span>
               <span
@@ -619,8 +875,117 @@ export function MarketplaceClient({
                 {totalCount}
               </span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              className="inline-flex md:hidden h-9 w-9 items-center justify-center rounded-full border border-stone-200 bg-white text-slate-700 hover:border-orange-300"
+              aria-label="Toggle account menu"
+            >
+              {mobileMenuOpen ? "✕" : "☰"}
+            </button>
           </div>
         </div>
+
+        {mobileMenuOpen && (
+          <div className="border-t border-stone-200 bg-white px-4 py-3 md:hidden space-y-2.5">
+            <div className="flex flex-wrap gap-3 text-xs font-semibold text-slate-600 pb-2 border-b border-stone-100">
+              <a
+                href="#catalog"
+                onClick={() => setMobileMenuOpen(false)}
+                className="hover:text-orange-600"
+              >
+                Explore
+              </a>
+              <a
+                href="#trending"
+                onClick={() => setMobileMenuOpen(false)}
+                className="hover:text-orange-600"
+              >
+                Hot Picks
+              </a>
+              <a
+                href="#stores"
+                onClick={() => setMobileMenuOpen(false)}
+                className="hover:text-orange-600"
+              >
+                Stores
+              </a>
+              <Link
+                href="/orders"
+                onClick={() => setMobileMenuOpen(false)}
+                className="hover:text-orange-600"
+              >
+                Track Orders
+              </Link>
+            </div>
+            {currentUser ? (
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-slate-700">
+                  Signed in as {currentUser.fullName}
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <Link
+                    href="/orders"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-center text-xs font-bold text-slate-800"
+                  >
+                    My Orders
+                  </Link>
+                  {currentUser.vendorSlug ? (
+                    <Link
+                      href={`/vendors/${currentUser.vendorSlug}/dashboard`}
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="rounded-xl bg-slate-900 px-3.5 py-2 text-center text-xs font-bold text-white"
+                    >
+                      Vendor Dashboard
+                    </Link>
+                  ) : (
+                    <Link
+                      href="/vendors/register"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="rounded-xl border border-orange-200 bg-orange-50 px-3.5 py-2 text-center text-xs font-bold text-orange-700"
+                    >
+                      Become a Vendor
+                    </Link>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isSigningOut}
+                    onClick={handleSignOut}
+                    className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-center text-xs font-bold text-red-700"
+                  >
+                    Sign Out
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <Link
+                  href="/login"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-center text-xs font-bold text-slate-800 hover:border-orange-300"
+                >
+                  Sign In
+                </Link>
+                <Link
+                  href="/register"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-xl border border-orange-200 bg-orange-50 px-3.5 py-2 text-center text-xs font-bold text-orange-700"
+                >
+                  Customer Sign Up
+                </Link>
+                <Link
+                  href="/vendors/register"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-xl bg-slate-900 px-3.5 py-2 text-center text-xs font-bold text-white"
+                >
+                  Become a Vendor
+                </Link>
+              </div>
+            )}
+          </div>
+        )}
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-12">
@@ -813,7 +1178,12 @@ export function MarketplaceClient({
                           {item.vendor?.storeName ?? "Morah Store"}
                         </p>
                         <h3 className="text-sm font-extrabold text-slate-900 truncate">
-                          {item.title}
+                          <Link
+                            href={`/listings/${item.slug}`}
+                            className="hover:text-orange-600 transition"
+                          >
+                            {item.title}
+                          </Link>
                         </h3>
                         <p className="mt-0.5 text-sm font-black text-slate-900">
                           {formatNaira(item.priceKobo)}
@@ -968,26 +1338,32 @@ export function MarketplaceClient({
             </div>
           </div>
 
-          <div className="flex gap-2 overflow-x-auto pb-1">
+          <MarketplaceFilterBar
+            categories={filterBarCategories}
+            cities={filterBarCities}
+          />
+
+          <HorizontalCarousel ariaLabel="Marketplace categories">
             {categories.map((cat) => {
               const active = category === cat;
               return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setCategory(cat)}
-                  className={
-                    "shrink-0 rounded-full px-4 py-1.5 text-xs font-bold transition " +
-                    (active
-                      ? "bg-orange-600 text-white"
-                      : "border border-stone-200 bg-white text-slate-700 hover:border-orange-300")
-                  }
-                >
-                  {cat}
-                </button>
+                <div key={cat} className="snap-start h-full shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setCategory(cat)}
+                    className={
+                      "rounded-full px-4 py-1.5 text-xs font-bold transition " +
+                      (active
+                        ? "bg-orange-600 text-white"
+                        : "border border-stone-200 bg-white text-slate-700 hover:border-orange-300")
+                    }
+                  >
+                    {cat}
+                  </button>
+                </div>
               );
             })}
-          </div>
+          </HorizontalCarousel>
 
           {filtered.length === 0 ? (
             <div className="rounded-3xl border border-dashed border-stone-300 bg-white p-12 text-center space-y-3">
@@ -1062,13 +1438,24 @@ export function MarketplaceClient({
 
                       <div>
                         <h3 className="text-base font-extrabold text-slate-900 leading-snug">
-                          {item.title}
+                          <Link
+                            href={`/listings/${item.slug}`}
+                            className="hover:text-orange-600 transition"
+                          >
+                            {item.title}
+                          </Link>
                         </h3>
                         {item.description && (
                           <p className="mt-1 line-clamp-2 text-xs text-slate-500 leading-relaxed">
                             {item.description}
                           </p>
                         )}
+                        <Link
+                          href={`/listings/${item.slug}`}
+                          className="mt-2 inline-flex items-center gap-1 text-xs font-extrabold text-orange-600 hover:underline"
+                        >
+                          View More Details →
+                        </Link>
                       </div>
 
                       {isService && (
@@ -1155,6 +1542,24 @@ export function MarketplaceClient({
           )}
         </section>
       </main>
+
+      <MarketplaceFooter />
+
+      {toastMessage && !cartOpen && (
+        <div className="fixed bottom-5 right-5 z-30 flex items-center gap-3 rounded-2xl border border-slate-800 bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-xl">
+          <span>{toastMessage}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setToastMessage(null);
+              setCartOpen(true);
+            }}
+            className="rounded-lg bg-orange-600 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-orange-500"
+          >
+            View Cart ({totalCount}) →
+          </button>
+        </div>
+      )}
 
       {cartOpen && (
         <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/50 backdrop-blur-xs">
@@ -1304,13 +1709,18 @@ export function MarketplaceClient({
                       placeholder="City"
                       className="w-full rounded-xl border border-stone-200 px-3 py-2 text-xs font-medium text-slate-900 focus:border-orange-500 focus:outline-none"
                     />
-                    <input
-                      type="text"
+                    <select
                       value={deliveryState}
                       onChange={(e) => setDeliveryState(e.target.value)}
-                      placeholder="State"
-                      className="w-full rounded-xl border border-stone-200 px-3 py-2 text-xs font-medium text-slate-900 focus:border-orange-500 focus:outline-none"
-                    />
+                      aria-label="Delivery state"
+                      className="w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-orange-500 focus:outline-none"
+                    >
+                      {NIGERIA_STATES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
               )}
@@ -1344,6 +1754,17 @@ export function MarketplaceClient({
                     formatNaira(totalAmountKobo) +
                     ")"}
               </button>
+
+              {supportWhatsappUrl && (
+                <a
+                  href={supportWhatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block w-full rounded-xl border border-emerald-600/40 bg-emerald-50/70 py-2 text-center text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition"
+                >
+                  Need Help? Chat Morah Support on WhatsApp
+                </a>
+              )}
             </div>
           </div>
         </div>

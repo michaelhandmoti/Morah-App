@@ -22,6 +22,11 @@ async function triggerPaystackTransfer(params: {
     return null;
   }
 
+  const numericAmount = Number(params.amountKobo);
+  if (!Number.isSafeInteger(numericAmount) || numericAmount <= 0) {
+    throw new Error("Invalid payout amount for transfer");
+  }
+
   const response = await fetch("https://api.paystack.co/transfer", {
     method: "POST",
     headers: {
@@ -30,7 +35,7 @@ async function triggerPaystackTransfer(params: {
     },
     body: JSON.stringify({
       source: "balance",
-      amount: params.amountKobo.toString(),
+      amount: numericAmount,
       recipient: params.recipientCode,
       reference: params.reference,
       reason: params.reason,
@@ -81,16 +86,7 @@ export async function requestVendorPayout(params: {
   const reference = `PAYOUT_${vendor.id}_${Date.now()}`;
   const cleanNote = params.note?.trim() || "Vendor balance withdrawal";
 
-  const transferData = vendor.paystackRecipient
-    ? await triggerPaystackTransfer({
-        recipientCode: vendor.paystackRecipient,
-        amountKobo: params.amountKobo,
-        reference,
-        reason: `${vendor.storeName}: ${cleanNote}`,
-      })
-    : null;
-
-  const result = await prisma.$transaction(
+  const { ledgerEntry } = await prisma.$transaction(
     async (tx) => {
       const debited = await tx.vendor.updateMany({
         where: {
@@ -106,32 +102,17 @@ export async function requestVendorPayout(params: {
         throw new Error("Insufficient available balance for withdrawal");
       }
 
-      const ledgerEntry = await tx.walletLedger.create({
+      const createdEntry = await tx.walletLedger.create({
         data: {
           vendorId: vendor.id,
           type: LedgerEntryType.PAYOUT_WITHDRAWAL,
           amountKobo: params.amountKobo,
-          description: transferData?.transfer_code
-            ? `${cleanNote} (Transfer ${transferData.transfer_code})`
-            : cleanNote,
+          description: cleanNote,
           reference,
         },
       });
 
-      const updatedVendor = await tx.vendor.findUniqueOrThrow({
-        where: { id: vendor.id },
-        select: {
-          id: true,
-          availableBalanceKobo: true,
-          pendingEscrowKobo: true,
-        },
-      });
-
-      return {
-        vendor: updatedVendor,
-        ledgerEntry,
-        transferCode: transferData?.transfer_code ?? null,
-      };
+      return { ledgerEntry: createdEntry };
     },
     {
       maxWait: 10000,
@@ -139,5 +120,62 @@ export async function requestVendorPayout(params: {
     },
   );
 
-  return result;
+  let transferCode: string | null = null;
+
+  if (vendor.paystackRecipient) {
+    try {
+      const transferData = await triggerPaystackTransfer({
+        recipientCode: vendor.paystackRecipient,
+        amountKobo: params.amountKobo,
+        reference,
+        reason: `${vendor.storeName}: ${cleanNote}`,
+      });
+      transferCode = transferData?.transfer_code ?? null;
+
+      if (transferCode) {
+        await prisma.walletLedger.update({
+          where: { id: ledgerEntry.id },
+          data: {
+            description: `${cleanNote} (Transfer ${transferCode})`,
+          },
+        });
+      }
+    } catch (transferError) {
+      await prisma.$transaction(async (tx) => {
+        await tx.vendor.update({
+          where: { id: vendor.id },
+          data: {
+            availableBalanceKobo: { increment: params.amountKobo },
+          },
+        });
+        await tx.walletLedger.update({
+          where: { id: ledgerEntry.id },
+          data: {
+            description: `${cleanNote} (Transfer failed — balance restored)`,
+          },
+        });
+      });
+
+      throw transferError;
+    }
+  }
+
+  const updatedVendor = await prisma.vendor.findUniqueOrThrow({
+    where: { id: vendor.id },
+    select: {
+      id: true,
+      availableBalanceKobo: true,
+      pendingEscrowKobo: true,
+    },
+  });
+
+  const finalLedgerEntry = await prisma.walletLedger.findUniqueOrThrow({
+    where: { id: ledgerEntry.id },
+  });
+
+  return {
+    vendor: updatedVendor,
+    ledgerEntry: finalLedgerEntry,
+    transferCode,
+  };
 }

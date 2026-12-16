@@ -4,18 +4,45 @@ import { requestVendorPayout } from "@/lib/morah-payouts";
 
 function parsePositiveKobo(input: unknown): bigint {
   if (typeof input === "bigint") {
-    return input;
+    return input > BigInt(0) ? input : BigInt(0);
   }
-  if (typeof input === "number" && Number.isFinite(input)) {
+  if (typeof input === "number" && Number.isFinite(input) && input > 0) {
     return BigInt(Math.trunc(input));
   }
   if (typeof input === "string") {
-    const cleaned = input.replace(/[^0-9]/g, "");
-    if (!cleaned) {
+    const trimmed = input.trim();
+    if (!/^\d+$/.test(trimmed)) {
       return BigInt(0);
     }
-    return BigInt(cleaned);
+    return BigInt(trimmed);
   }
+  return BigInt(0);
+}
+
+function parseNairaToKobo(input: unknown): bigint {
+  if (input === undefined || input === null) {
+    return BigInt(0);
+  }
+
+  if (typeof input === "number") {
+    if (!Number.isFinite(input) || input <= 0) {
+      return BigInt(0);
+    }
+    const fixed = input.toFixed(2);
+    const [whole, fraction = "00"] = fixed.split(".");
+    return BigInt(whole) * BigInt(100) + BigInt(fraction);
+  }
+
+  if (typeof input === "string") {
+    const cleaned = input.replace(/,/g, "").trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
+      return BigInt(0);
+    }
+    const [whole, fraction = ""] = cleaned.split(".");
+    const kobo = BigInt(whole) * BigInt(100) + BigInt(fraction.padEnd(2, "0"));
+    return kobo > BigInt(0) ? kobo : BigInt(0);
+  }
+
   return BigInt(0);
 }
 
@@ -47,10 +74,7 @@ export async function POST(
 
     let amountKobo = parsePositiveKobo(body.amountKobo);
     if (amountKobo <= BigInt(0) && body.amountNaira !== undefined) {
-      const nairaNum = Number(body.amountNaira);
-      if (Number.isFinite(nairaNum) && nairaNum > 0) {
-        amountKobo = BigInt(Math.round(nairaNum * 100));
-      }
+      amountKobo = parseNairaToKobo(body.amountNaira);
     }
 
     const result = await requestVendorPayout({

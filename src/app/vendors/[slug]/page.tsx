@@ -87,24 +87,48 @@ async function VendorStorefrontContent({
             {vendor.listings.map((listing) => (
               <article
                 key={listing.id}
-                className="rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs flex flex-col justify-between gap-3"
+                className="group rounded-2xl border border-stone-200 bg-white p-5 shadow-2xs flex flex-col justify-between gap-3 transition hover:border-orange-300 hover:shadow-md"
               >
-                <div className="space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider text-orange-600">
+                <div className="space-y-2.5">
+                  {Array.isArray(listing.images) &&
+                    listing.images.length > 0 && (
+                      <Link
+                        href={`/listings/${listing.slug}`}
+                        className="block overflow-hidden rounded-xl border border-stone-100 bg-stone-50"
+                      >
+                        <img
+                          src={String(listing.images[0])}
+                          alt={listing.title}
+                          className="h-44 w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                      </Link>
+                    )}
+                  <span className="inline-block text-xs font-bold uppercase tracking-wider text-orange-600">
                     {String(listing.type)}
                   </span>
-                  <h3 className="text-base font-extrabold text-slate-900">
+                  <Link
+                    href={`/listings/${listing.slug}`}
+                    className="block text-base font-extrabold text-slate-900 hover:text-orange-600 transition"
+                  >
                     {listing.title}
-                  </h3>
+                  </Link>
                   {listing.description && (
                     <p className="text-xs text-slate-500 line-clamp-2">
                       {listing.description}
                     </p>
                   )}
                 </div>
-                <p className="text-sm font-black text-slate-900">
-                  {formatNairaFromKobo(listing.priceKobo)}
-                </p>
+                <div className="flex items-center justify-between gap-2 border-t border-stone-100 pt-3">
+                  <p className="text-sm font-black text-slate-900">
+                    {formatNairaFromKobo(listing.priceKobo)}
+                  </p>
+                  <Link
+                    href={`/listings/${listing.slug}`}
+                    className="text-xs font-extrabold text-orange-600 hover:underline"
+                  >
+                    View More Details →
+                  </Link>
+                </div>
               </article>
             ))}
           </div>

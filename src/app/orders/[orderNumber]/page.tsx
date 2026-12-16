@@ -8,6 +8,7 @@ import {
   markOrderPaidFromPaystack,
   verifyPaystackTransaction,
 } from "@/lib/morah-payments";
+import { buildSupportWhatsAppUrl } from "@/lib/whatsapp";
 import {
   BuyerSubOrderCard,
   SerializedSubOrder,
@@ -23,13 +24,21 @@ function OrderDetailShell({
   return (
     <main className="min-h-screen bg-[#FAF9F6] text-slate-900">
       <header className="sticky top-0 z-20 border-b border-stone-200/90 bg-[#FAF9F6]/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-4">
-          <Link
-            href="/"
-            className="text-sm font-semibold text-slate-700 hover:text-orange-600 transition"
-          >
-            ← Back to Morah Marketplace
-          </Link>
+        <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-4">
+          <div className="flex items-center gap-4">
+            <Link
+              href="/"
+              className="text-sm font-semibold text-slate-700 hover:text-orange-600 transition"
+            >
+              ← Marketplace
+            </Link>
+            <Link
+              href="/orders"
+              className="text-xs font-bold text-slate-500 hover:text-orange-600 transition"
+            >
+              My Orders
+            </Link>
+          </div>
           {orderNumber && (
             <span className="text-xs font-mono font-semibold text-slate-500">
               {orderNumber}
@@ -105,6 +114,11 @@ async function OrderDetailContent({
     notFound();
   }
 
+  const supportWhatsappUrl = buildSupportWhatsAppUrl({
+    orderNumber: order.orderNumber,
+    context: order.isPaid ? "Paid Order Support" : "Payment & Checkout Help",
+  });
+
   const serializedSubOrders: SerializedSubOrder[] = order.subOrders.map(
     (sub) => ({
       id: sub.id,
@@ -146,15 +160,28 @@ async function OrderDetailContent({
               </p>
             </div>
 
-            <span
-              className={`rounded-full px-3.5 py-1 text-xs font-bold ${
-                order.isPaid
-                  ? "bg-orange-600 text-white"
-                  : "bg-orange-100 text-orange-800"
-              }`}
-            >
-              {order.isPaid ? "PAID · ESCROW PROTECTED" : "AWAITING PAYMENT"}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`rounded-full px-3.5 py-1 text-xs font-bold ${
+                  order.isPaid
+                    ? "bg-orange-600 text-white"
+                    : "bg-orange-100 text-orange-800"
+                }`}
+              >
+                {order.isPaid ? "PAID · ESCROW PROTECTED" : "AWAITING PAYMENT"}
+              </span>
+
+              {supportWhatsappUrl && (
+                <a
+                  href={supportWhatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-full border border-emerald-600/40 bg-emerald-50 px-3.5 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition"
+                >
+                  Need Help? WhatsApp Support
+                </a>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 border-t border-stone-100 pt-4 text-sm sm:grid-cols-3">
