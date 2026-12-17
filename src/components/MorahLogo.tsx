@@ -1,7 +1,7 @@
 import Image from "next/image";
 
 export function MorahLogo({
-  size = 60,
+  size = 44,
   showWordmark = false,
   priority = false,
   className = "",
@@ -11,30 +11,24 @@ export function MorahLogo({
   priority?: boolean;
   className?: string;
 }) {
+  const width = Math.round(size * 2.6);
+
   return (
     <span
-      className={`inline-flex items-center gap-2.5 select-none ${className}`}
+      className={`inline-flex items-center gap-2.5 select-none shrink-0 ${className}`}
     >
       <Image
-        src="/images/morah-logo.jpg"
+        src="/images/morah-logo.png"
         alt="Morah Escrow Marketplace logo"
-        width={size}
+        width={width}
         height={size}
-        style={{ width: size, height: size }}
-        className="rounded-xl object-contain shrink-0"
+        style={{ width, height: size }}
+        className="rounded-lg object-contain shrink-0"
         priority={priority}
       />
-      {/* 
       {showWordmark && (
-        <span className="flex flex-col leading-tight">
-          <span className="text-base font-black tracking-tight text-slate-900">
-            Morah
-          </span>
-          <span className="text-[10px] font-bold uppercase tracking-wider text-orange-600">
-            Escrow Marketplace
-          </span>
-        </span>
-      )} */}
+        <span className="sr-only">Morah Escrow Marketplace</span>
+      )}
     </span>
   );
 }
