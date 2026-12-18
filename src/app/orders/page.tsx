@@ -5,17 +5,15 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/session";
 import { formatNairaFromKobo } from "@/lib/morah-cart";
 import { buildSupportWhatsAppUrl } from "@/lib/whatsapp";
+import { MorahLogo } from "@/components/MorahLogo";
 
 function OrdersPageShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-[#FAF9F6] text-slate-900">
       <header className="border-b border-stone-200 bg-white">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4 sm:px-6">
-          <Link
-            href="/"
-            className="text-xl font-black tracking-tight text-slate-900"
-          >
-            morah<span className="text-orange-600">.ng</span>
+          <Link href="/" className="inline-flex items-center">
+            <MorahLogo size={36} priority />
           </Link>
           <div className="flex items-center gap-3 text-xs font-bold">
             <Link

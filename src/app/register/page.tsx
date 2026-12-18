@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { MorahLogo } from "@/components/MorahLogo";
 
 export default function CustomerRegisterPage() {
   const router = useRouter();
@@ -46,8 +47,8 @@ export default function CustomerRegisterPage() {
     <div className="min-h-screen bg-[#FAF9F6] px-4 py-12 text-slate-900">
       <div className="mx-auto max-w-md space-y-6 rounded-3xl border border-stone-200 bg-white p-6 sm:p-8 shadow-sm">
         <div className="space-y-1.5">
-          <Link href="/" className="text-lg font-black text-slate-900">
-            morah<span className="text-orange-600">.ng</span>
+          <Link href="/" className="inline-flex items-center">
+            <MorahLogo size={36} priority />
           </Link>
           <h1 className="text-2xl font-black tracking-tight text-slate-900">
             Create a Customer Account
