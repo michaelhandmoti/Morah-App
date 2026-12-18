@@ -1,18 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { getSessionUser } from "@/lib/session";
 import { resolveSubOrderDispute } from "@/lib/morah-disputes";
-import { resolveActorUserId } from "@/lib/morah-auth";
 
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ subOrderId: string }> },
 ) {
   try {
+    const sessionUser = await getSessionUser();
+    if (!sessionUser) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const dbUser = await prisma.user.findUnique({
+      where: { id: sessionUser.id },
+      select: { role: true },
+    });
+
+    if (!dbUser || dbUser.role !== "ADMIN") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     const { subOrderId } = await context.params;
     const body = (await req.json().catch(() => ({}))) as {
       outcome?: "RELEASE_TO_VENDOR" | "REFUND_BUYER";
       resolution?: string;
-      buyerId?: string;
-      actorUserId?: string;
     };
 
     if (
@@ -25,16 +38,11 @@ export async function POST(
       );
     }
 
-    const actorUserId = await resolveActorUserId(
-      req,
-      body.actorUserId ?? body.buyerId,
-    );
-
     const result = await resolveSubOrderDispute({
       subOrderId,
       outcome: body.outcome,
       resolution: body.resolution ?? "",
-      buyerId: actorUserId ?? undefined,
+      buyerId: sessionUser.id,
     });
 
     return NextResponse.json(
